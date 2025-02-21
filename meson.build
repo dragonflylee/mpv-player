@@ -404,7 +404,7 @@ if posix
     sources += path_source + subprocess_source + \
                files('input/ipc-unix.c',
                      'osdep/polldev.c',
-                     'osdep/terminal-unix.c',
+                     'osdep/terminal-dummy.c',
                      'sub/filter_regex.c')
 endif
 
@@ -1246,6 +1246,7 @@ if features['gl']
                      'video/out/opengl/formats.c',
                      'video/out/opengl/libmpv_gl.c',
                      'video/out/opengl/ra_gl.c',
+                     'video/out/opengl/ra_ps4.c',
                      'video/out/opengl/utils.c')
 elif not features['gl'] and get_option('gl').enabled()
     error('gl enabled but no OpenGL video output could be found!')
