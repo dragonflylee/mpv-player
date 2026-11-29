@@ -328,7 +328,8 @@ endif
 
 darwin = host_machine.system() == 'darwin'
 win32 = host_machine.system() == 'cygwin' or host_machine.system() == 'windows'
-posix = not win32
+hos = host_machine.system() == 'horizon'
+posix = not (win32 or hos)
 
 features += {'darwin': darwin}
 features += {'posix': posix}
@@ -349,7 +350,7 @@ if host_machine.system() == 'cygwin'
     flags += [mswin_flags, '-mwin32']
 endif
 
-if posix
+if posix or hos
     flags += ['-D_GNU_SOURCE']
 endif
 
@@ -457,6 +458,17 @@ endif
 if posix and not features['cocoa']
     sources += files('osdep/language-posix.c')
     main_fn_source = files('osdep/main-fn-unix.c')
+endif
+
+if hos
+    sources += files('osdep/subprocess-dummy.c',
+                     'osdep/terminal-dummy.c',
+                     'osdep/language-switch.c',
+                     'input/ipc-dummy.c',
+                     'sub/filter_regex.c')
+    main_fn_source = files('osdep/main-fn-unix.c')
+    path_source = files('osdep/path-unix.c')
+    timer_source = files('osdep/timer-linux.c')
 endif
 
 if posix and not darwin
@@ -958,6 +970,13 @@ if features['sdl2-audio']
     dependencies += sdl2
 endif
 
+libnx = cc.find_library('nx', required: false)
+features += {'hos-audio': hos and libnx.found()}
+if features['hos-audio']
+    sources += files('audio/out/ao_hos.c')
+    dependencies += libnx
+endif
+
 sndio = dependency('sndio', required: get_option('sndio'))
 features += {'sndio': sndio.found()}
 features += {'sndio-1-9': sndio.version().version_compare('>= 1.9.0')}
@@ -996,6 +1015,23 @@ direct3d = cc.has_header('d3d9.h', required: direct3d_opt)
 features += {'direct3d': direct3d}
 if features['direct3d']
     sources += files('video/out/vo_direct3d.c')
+endif
+
+deko3d_opt = get_option('deko3d').require(
+    get_option('gpl') and hos,
+    error_message: 'the build is not GPL or this is not a horizon os!',
+)
+libuam = dependency('uam', required: deko3d_opt)
+deko3d_dep = cc.find_library('deko3d', required: deko3d_opt)
+deko3d = cc.has_header('deko3d.h', dependencies: deko3d_dep, required: deko3d_opt)
+features += {'deko3d': deko3d and libuam.found()}
+if features['deko3d']
+    dependencies += libuam
+    sources += files(
+        'video/out/deko3d/context.c',
+        'video/out/deko3d/ra_dk.c',
+        'video/out/deko3d/libmpv_dk.c',
+        'video/out/hwdec/hwdec_deko3d.c')
 endif
 
 drm = dependency('libdrm', version: '>= 2.4.114', required: get_option('drm'))
@@ -1853,6 +1889,9 @@ if get_option('libmpv')
     headers = ['include/mpv/client.h', 'include/mpv/render.h',
                'include/mpv/render_d3d11.h', 'include/mpv/render_gl.h',
                'include/mpv/stream_cb.h']
+    if features['deko3d']
+        headers += 'include/mpv/render_dk3d.h'
+    endif
     install_headers(headers, subdir: 'mpv')
 
     # Allow projects to build with libmpv by cloning into ./subprojects/mpv

@@ -435,6 +435,17 @@ typedef enum mpv_render_param_type {
      * Type: mpv_d3d11_fbo*
      */
     MPV_RENDER_PARAM_D3D11_FBO = 22,
+    /**
+     * Required parameters for initializing the deko3d renderer. Valid for
+     * mpv_render_context_create().
+     * Type: mpv_deko3d_init_params*
+     */
+    MPV_RENDER_PARAM_DEKO3D_INIT_PARAMS = 23,
+    /**
+     * Describes a deko3d render target. Valid for mpv_render_context_render().
+     * Type: DkImage*
+     */
+    MPV_RENDER_PARAM_DEKO3D_FBO = 24,
 } mpv_render_param_type;
 
 /**
@@ -481,6 +492,8 @@ typedef struct mpv_render_param {
 #define MPV_RENDER_API_TYPE_D3D11 "d3d11"
 // See render_gl.h
 #define MPV_RENDER_API_TYPE_OPENGL "opengl"
+// See render_dk3d.h
+#define MPV_RENDER_API_TYPE_DEKO3D "deko3d"
 // See section "Software renderer"
 #define MPV_RENDER_API_TYPE_SW "sw"
 

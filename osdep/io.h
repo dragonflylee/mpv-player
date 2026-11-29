@@ -251,8 +251,14 @@ void freelocale(locale_t);
 
 #else /* _WIN32 */
 
+#ifndef __SWITCH__
 #include <dlfcn.h>
+#endif
+#ifdef __SWITCH__
+#include "switch/sys/mman.h"
+#else
 #include <sys/mman.h>
+#endif
 
 extern char **environ;
 
