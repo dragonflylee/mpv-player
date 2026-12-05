@@ -276,6 +276,8 @@ const struct autoprobe_info hwdec_autoprobe_info[] = {
     {"nvdec",           HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"vaapi",           HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"vdpau",           HWDEC_FLAG_AUTO},
+    {"vita",            HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
+    {"vita-copy",       HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"drm",             HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"mediacodec",      HWDEC_FLAG_AUTO},
     {"videotoolbox",    HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
@@ -724,6 +726,169 @@ static void reinit(struct mp_filter *vd)
     ctx->wait_for_keyframe = ctx->use_hwdec ? HWDEC_WAIT_KEYFRAME_COUNT : 0;
 }
 
+#if HAVE_GXM
+#include <psp2/gxm.h>
+#include <psp2/kernel/sysmem.h>
+#include <libavutil/imgutils.h>
+// Taken from https://github.com/fish47/FFmpeg-vita
+
+struct dr_format_spec {
+    enum AVPixelFormat ff_format;
+    SceGxmTextureFormat sce_format;
+    uint32_t alignment_pitch;
+};
+
+static const struct dr_format_spec dr_format_spec_list[] = {
+        { AV_PIX_FMT_VITA_YUV420P, SCE_GXM_TEXTURE_FORMAT_YUV420P3_CSC0, 32 },
+        { AV_PIX_FMT_VITA_NV12, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC0, 16 },
+        { AV_PIX_FMT_RGBA, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 16 },
+        { AV_PIX_FMT_BGR565LE, SCE_GXM_TEXTURE_FORMAT_U5U6U5_BGR, 16 },
+        { AV_PIX_FMT_BGR555LE, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR, 16 },
+        { AV_PIX_FMT_YUV420P, SCE_GXM_TEXTURE_FORMAT_YUV420P3_CSC0, 32 },
+        { AV_PIX_FMT_NV12, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC0, 16 },
+};
+
+static const struct dr_format_spec *get_dr_format_spec(enum AVPixelFormat fmt)
+{
+    for (int i = 0; i < FF_ARRAY_ELEMS(dr_format_spec_list); i++) {
+        if (dr_format_spec_list[i].ff_format == fmt)
+            return &dr_format_spec_list[i];
+    }
+    return NULL;
+}
+
+// Decoder output lives in CDRAM so GXM can sample it directly. Allocating
+// and freeing a 256KiB-aligned memblock for every frame costs two kernel
+// calls per frame, so keep a small pool of released blocks and reuse them.
+#define VRAM_POOL_MAX 8
+
+struct vram_block {
+    SceUID mb;
+    void *ptr;
+    int size;
+};
+
+static pthread_mutex_t vram_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct vram_block *vram_pool[VRAM_POOL_MAX];
+static int vram_pool_count = 0;
+
+static void vram_block_destroy(struct vram_block *b)
+{
+    sceKernelFreeMemBlock(b->mb);
+    free(b);
+}
+
+static void __attribute__((optimize("no-optimize-sibling-calls"))) vram_free(void *opaque, uint8_t *data)
+{
+    struct vram_block *b = opaque;
+
+    pthread_mutex_lock(&vram_pool_lock);
+    if (vram_pool_count < VRAM_POOL_MAX) {
+        vram_pool[vram_pool_count++] = b;
+        b = NULL;
+    }
+    pthread_mutex_unlock(&vram_pool_lock);
+
+    if (b)
+        vram_block_destroy(b);
+}
+
+// Release every pooled block (blocks still in use return to the pool later).
+static void vram_pool_flush(void)
+{
+    struct vram_block *stale[VRAM_POOL_MAX];
+    int n;
+
+    pthread_mutex_lock(&vram_pool_lock);
+    n = vram_pool_count;
+    for (int i = 0; i < n; i++)
+        stale[i] = vram_pool[i];
+    vram_pool_count = 0;
+    pthread_mutex_unlock(&vram_pool_lock);
+
+    for (int i = 0; i < n; i++)
+        vram_block_destroy(stale[i]);
+}
+
+static struct vram_block *vram_alloc(int size)
+{
+    size = FFALIGN(size, 256 * 1024);
+
+    struct vram_block *b = NULL;
+    bool stale = false;
+
+    pthread_mutex_lock(&vram_pool_lock);
+    for (int i = vram_pool_count - 1; i >= 0; i--) {
+        if (vram_pool[i]->size == size) {
+            b = vram_pool[i];
+            vram_pool[i] = vram_pool[--vram_pool_count];
+            break;
+        }
+    }
+    // Only blocks of another size are left (resolution changed): drop them.
+    stale = !b && vram_pool_count > 0;
+    pthread_mutex_unlock(&vram_pool_lock);
+
+    if (stale)
+        vram_pool_flush();
+    if (b)
+        return b;
+
+    SceUID m = sceKernelAllocMemBlock("gpu_mem",
+                                      SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                      size, NULL);
+    if (m < 0)
+        return NULL;
+
+    void *p = NULL;
+    if (sceKernelGetMemBlockBase(m, &p) != 0) {
+        sceKernelFreeMemBlock(m);
+        return NULL;
+    }
+
+    b = malloc(sizeof(*b));
+    if (!b) {
+        sceKernelFreeMemBlock(m);
+        return NULL;
+    }
+    b->mb = m;
+    b->ptr = p;
+    b->size = size;
+    return b;
+}
+
+static int get_buffer2_direct_gxm(AVCodecContext *avctx, AVFrame *pic, int flags)
+{
+    const struct dr_format_spec *spec = get_dr_format_spec(pic->format);
+    if (!spec)
+        return AVERROR_UNKNOWN;
+
+    struct mp_filter *vd = avctx->opaque;
+    vd_ffmpeg_ctx *p = vd->priv;
+
+    // conform to the memory layout of the decoder output
+    int width = FFMAX(FFALIGN(pic->width, 16), 64);
+    int height = FFMAX(FFALIGN(pic->height, 16), 64);
+    int pitch = FFALIGN(width, spec->alignment_pitch);
+
+    int size = av_image_get_buffer_size(pic->format, pitch, height, 1);
+    struct vram_block *b = vram_alloc(size);
+    if (!b) {
+        MP_ERR(p, "vram alloc failed size=%d\n", size);
+        return AVERROR_UNKNOWN;
+    }
+
+    pic->buf[0] = av_buffer_create(b->ptr, b->size, vram_free, b, 0);
+    if (!pic->buf[0]) {
+        vram_free(b, NULL);
+        return AVERROR(ENOMEM);
+    }
+    av_image_fill_arrays(pic->data, pic->linesize, b->ptr, pic->format, pitch, height, 1);
+
+    return 0;
+}
+#endif
+
 static void init_avctx(struct mp_filter *vd)
 {
     vd_ffmpeg_ctx *ctx = vd->priv;
@@ -815,10 +980,12 @@ static void init_avctx(struct mp_filter *vd)
 
     mp_set_avcodec_threads(vd->log, avctx, threads);
 
+#if !HAVE_GXM
     if (!ctx->use_hwdec && ctx->vo && lavc_param->dr) {
         avctx->opaque = vd;
         avctx->get_buffer2 = get_buffer2_direct;
     }
+#endif
 
     avctx->flags |= lavc_param->bitexact ? AV_CODEC_FLAG_BITEXACT : 0;
     avctx->flags2 |= lavc_param->fast ? AV_CODEC_FLAG2_FAST : 0;
@@ -873,6 +1040,14 @@ static void init_avctx(struct mp_filter *vd)
         goto error;
     }
     avctx->max_pixels = 2048 * 2048;
+#endif
+
+#if HAVE_GXM
+    if (ctx->use_hwdec && lavc_codec->id == AV_CODEC_ID_H264) {
+        avctx->opaque = vd;
+        avctx->get_buffer2 = get_buffer2_direct_gxm;
+        avctx->pix_fmt = lavc_param->dr ? AV_PIX_FMT_VITA_NV12 : AV_PIX_FMT_VITA_YUV420P;
+    }
 #endif
 
     /* open it */
@@ -938,6 +1113,9 @@ static void uninit_avctx(struct mp_filter *vd)
     av_frame_free(&ctx->pic);
     mp_free_av_packet(&ctx->avpkt);
     av_buffer_unref(&ctx->cached_hw_frames_ctx);
+#if HAVE_GXM
+    vram_pool_flush();
+#endif
 
     avcodec_free_context(&ctx->avctx);
 

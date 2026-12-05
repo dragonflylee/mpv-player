@@ -435,6 +435,17 @@ typedef enum mpv_render_param_type {
      * Type: mpv_d3d11_fbo*
      */
     MPV_RENDER_PARAM_D3D11_FBO = 22,
+    /**
+     * Required parameters for initializing the gxm renderer. Valid for
+     * mpv_render_context_create().
+     * Type: mpv_gxm_init_params*
+     */
+    MPV_RENDER_PARAM_GXM_INIT_PARAMS = 23,
+    /**
+     * Describes a gxm render target. Valid for mpv_render_context_render().
+     * Type: mpv_gxm_fbo*
+     */
+    MPV_RENDER_PARAM_GXM_FBO = 24,
 } mpv_render_param_type;
 
 /**
@@ -483,6 +494,8 @@ typedef struct mpv_render_param {
 #define MPV_RENDER_API_TYPE_OPENGL "opengl"
 // See section "Software renderer"
 #define MPV_RENDER_API_TYPE_SW "sw"
+// See render_gxm.h
+#define MPV_RENDER_API_TYPE_GXM "gxm"
 
 /**
  * Flags used in mpv_render_frame_info.flags. Each value represents a bit in it.

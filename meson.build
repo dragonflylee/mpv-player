@@ -326,9 +326,10 @@ if cc.get_id() == 'gcc'
     flags +='-Wno-unused-result'
 endif
 
+psvita = host_machine.system() == 'psvita'
 darwin = host_machine.system() == 'darwin'
 win32 = host_machine.system() == 'cygwin' or host_machine.system() == 'windows'
-posix = not win32
+posix = not win32 and not psvita
 
 features += {'darwin': darwin}
 features += {'posix': posix}
@@ -349,7 +350,7 @@ if host_machine.system() == 'cygwin'
     flags += [mswin_flags, '-mwin32']
 endif
 
-if posix
+if posix or psvita
     flags += ['-D_GNU_SOURCE']
 endif
 
@@ -364,7 +365,7 @@ endif
 features += {'disable-packet-pool': get_option('disable-packet-pool')}
 
 libdl = dependency('dl', required: false)
-features += {'libdl': libdl.found()}
+features += {'libdl': libdl.found() and not psvita}
 if features['libdl']
     dependencies += libdl
 endif
@@ -440,6 +441,34 @@ if features['cocoa']
                      'osdep/mac/app_bridge.m',
                      'player/clipboard/clipboard-mac.m')
     main_fn_source = files('osdep/main-fn-mac.c')
+endif
+
+if psvita
+    dependencies += [cc.find_library('SceAudio_stub'),
+                     cc.find_library('SceAppUtil_stub')]
+    link_flags += ['-Wl,-q', '-Wl,-z,nocopyreloc']
+    features += {'vitashark': get_option('vitashark').allowed()}
+    if features['vitashark']
+        dependencies += [cc.find_library('vitashark'),
+                         cc.find_library('SceShaccCgExt'),
+                         cc.find_library('taihen_stub'),
+                         cc.find_library('SceShaccCg_stub')]
+    endif
+    features += {'gxm': get_option('gxm').allowed()}
+    sources += files('osdep/subprocess-dummy.c',
+                     'osdep/terminal-dummy.c',
+                     'osdep/path-unix.c',
+                     'osdep/timer-linux.c',
+                     'osdep/language-vita.c',
+                     'input/ipc-dummy.c',
+                     'sub/filter_regex.c',
+                     'audio/out/ao_vita.c')
+    if features['gxm']
+        sources += files('video/out/gxm/libmpv_gxm.c',
+                         'video/out/gxm/ra_gxm.c',
+                         'video/out/hwdec/hwdec_gxm.c')
+    endif
+    main_fn_source = files('osdep/main-fn-unix.c')
 endif
 
 if posix
@@ -1832,13 +1861,16 @@ endif
 
 
 incdir_public = include_directories('./include')
+if psvita
+    incdir_public += include_directories('osdep/vita/include')
+endif
 client_h_define = cc.get_define('MPV_CLIENT_API_VERSION', prefix: '#include "mpv/client.h"',
                                 include_directories: incdir_public)
 major = client_h_define.split('|')[0].split('<<')[0].strip('() ')
 minor = client_h_define.split('|')[1].strip('() ')
 client_api_version = major + '.' + minor + '.0'
 
-libmpv = library('mpv', sources, dependencies: dependencies, gnu_symbol_visibility: 'hidden',
+libmpv = library('mpv', sources, pic: not psvita, dependencies: dependencies, gnu_symbol_visibility: 'hidden',
                  include_directories: incdir_public,
                  link_args: cc.get_supported_link_arguments(['-Wl,-Bsymbolic']),
                  version: client_api_version, install: get_option('libmpv'),
@@ -1852,7 +1884,7 @@ if get_option('libmpv')
 
     headers = ['include/mpv/client.h', 'include/mpv/render.h',
                'include/mpv/render_d3d11.h', 'include/mpv/render_gl.h',
-               'include/mpv/stream_cb.h']
+               'include/mpv/render_gxm.h', 'include/mpv/stream_cb.h']
     install_headers(headers, subdir: 'mpv')
 
     # Allow projects to build with libmpv by cloning into ./subprojects/mpv

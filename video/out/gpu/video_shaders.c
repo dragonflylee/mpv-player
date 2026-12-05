@@ -893,7 +893,7 @@ void pass_color_map(struct gl_shader_cache *sc, bool is_linear,
         pl_matrix3x3 m = pl_get_color_mapping_matrix(csp_src, csp_dst,
                                                      PL_INTENT_RELATIVE_COLORIMETRIC);
         gl_sc_uniform_mat3(sc, "cms_matrix", true, &m.m[0][0]);
-        GLSL(color.rgb = cms_matrix * color.rgb;)
+        GLSL(color.rgb = mul(cms_matrix, color.rgb);)
 
         if (!opts->gamut_mode || opts->gamut_mode == GAMUT_DESATURATE) {
             GLSL(float cmin = min(min(color.r, color.g), color.b);)
