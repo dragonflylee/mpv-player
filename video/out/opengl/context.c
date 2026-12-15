@@ -50,6 +50,8 @@ struct opengl_opts {
     int swapinterval;
     int early_flush;
     int gles_mode;
+    bool ps4_precompiled_shaders;
+    char *ps4_dump_shaders;
 };
 
 #define OPT_BASE_STRUCT struct opengl_opts
@@ -69,10 +71,13 @@ const struct m_sub_options opengl_conf = {
         {"opengl-sw", OPT_REPLACED("gpu-sw")},
         {"opengl-vsync-fences", OPT_REPLACED("swapchain-depth")},
         {"opengl-backend", OPT_REPLACED("gpu-context")},
+        {"ps4-precompiled-shaders", OPT_BOOL(ps4_precompiled_shaders)},
+        {"ps4-dump-shaders", OPT_STRING(ps4_dump_shaders)},
         {0},
     },
     .defaults = &(const struct opengl_opts) {
         .swapinterval = 1,
+        .ps4_precompiled_shaders = true,
     },
     .size = sizeof(struct opengl_opts),
 };
@@ -176,6 +181,11 @@ bool ra_gl_ctx_init(struct ra_ctx *ctx, GL *gl, struct ra_gl_ctx_params params)
     }
 
     ctx->ra = ra_create_gl(p->gl, ctx->log);
+#ifdef __PS4__
+    if (ctx->ra)
+        ra_gl_set_ps4_shaders(ctx->ra, p->opts->ps4_precompiled_shaders,
+                              p->opts->ps4_dump_shaders);
+#endif
     return !!ctx->ra;
 }
 

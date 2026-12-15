@@ -13,9 +13,6 @@ typedef struct ps4_shader {
 extern ps4_shader ps4_shaders_list[];
 extern int ps4_shaders_list_size;
 
-extern int ps4_mpv_use_precompiled_shaders;
-extern int ps4_mpv_dump_shaders;
-
 void glPigletGetShaderBinarySCE(
     GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, void *binary);
 
