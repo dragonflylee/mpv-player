@@ -15,6 +15,10 @@ struct ra_gl {
     GL *gl;
     bool debug_enable;
     bool timer_active; // hack for GL_TIME_ELAPSED limitations
+#ifdef __PS4__
+    bool ps4_use_precompiled_shaders;
+    char *ps4_dump_shaders;
+#endif
 };
 
 // For ra_tex.priv
@@ -266,6 +270,17 @@ void ra_gl_set_debug(struct ra *ra, bool enable)
     if (gl->debug_context)
         gl_set_debug_logger(gl, enable ? ra->log : NULL);
 }
+
+#ifdef __PS4__
+void ra_gl_set_ps4_shaders(struct ra *ra, bool use_precompiled,
+                           const char *dump_dir)
+{
+    struct ra_gl *p = ra->priv;
+    p->ps4_use_precompiled_shaders = use_precompiled;
+    talloc_free(p->ps4_dump_shaders);
+    p->ps4_dump_shaders = dump_dir && dump_dir[0] ? talloc_strdup(p, dump_dir) : NULL;
+}
+#endif
 
 static void gl_tex_destroy(struct ra *ra, struct ra_tex *tex)
 {
@@ -754,20 +769,31 @@ static void compile_attach_shader(struct ra *ra, GLuint program,
 
     GLuint shader = gl->CreateShader(type);
 #ifdef __PS4__
+    struct ra_gl *ra_gl = ra->priv;
+    bool dump_shaders = ra_gl->ps4_dump_shaders != NULL;
     char hashstr[65];
-    MP_VERBOSE(ra, "ps4_mpv_use_precompiled_shaders: %i, ps4_mpv_dump_shaders: %i\n", 
-        ps4_mpv_use_precompiled_shaders, ps4_mpv_dump_shaders);
-    if(ps4_mpv_use_precompiled_shaders || ps4_mpv_dump_shaders) {
-        ps4_mpv_get_shader_hash(source, strlen(source), (char *) &hashstr);
+    ps4_shader *shader_bin = NULL;
+    MP_VERBOSE(ra, "ps4 precompiled shaders: %i, ps4 dump shaders: %s\n",
+        ra_gl->ps4_use_precompiled_shaders,
+        dump_shaders ? ra_gl->ps4_dump_shaders : "off");
+    if(ra_gl->ps4_use_precompiled_shaders || dump_shaders) {
+        ps4_mpv_get_shader_hash(source, strlen(source), hashstr);
         MP_VERBOSE(ra, "compile_attach_shader: type: %s, sha: %s\n", shader_typestr(type), hashstr);
+        shader_bin = ps4_mpv_get_shader(hashstr);
     }
-    if(ps4_mpv_use_precompiled_shaders) {
-        ps4_shader *shader_bin = ps4_mpv_get_shader(hashstr);
+    if(ra_gl->ps4_use_precompiled_shaders) {
         if(shader_bin != NULL) {
             MP_VERBOSE(ra, "compile_attach_shader: precompiled shader found, using it\n");
             glShaderBinary(1, &shader, 0, (const void *) shader_bin->src, shader_bin->size);
         } else {
-            MP_VERBOSE(ra, "compile_attach_shader: precompiled shader not found\n");
+            // Piglet cannot compile GLSL at runtime; fail instead of drawing
+            // the blue error frame with no log clue.
+            MP_ERR(ra, "compile_attach_shader: no precompiled %s shader for "
+                   "sha %s; Piglet cannot compile GLSL at runtime\n",
+                   shader_typestr(type), hashstr);
+            gl->DeleteShader(shader);
+            *ok = false;
+            return;
         }
     } else {
         gl->ShaderSource(shader, 1, &source, NULL);
@@ -781,11 +807,10 @@ static void compile_attach_shader(struct ra *ra, GLuint program,
     GLint log_length = 0;
     gl->GetShaderiv(shader, GL_INFO_LOG_LENGTH, &log_length);
 #ifdef __PS4__
-    if(ps4_mpv_dump_shaders) {
-        ps4_shader *shader_bin = ps4_mpv_get_shader(hashstr);
+    if(dump_shaders) {
         if(shader_bin == NULL) {
             MP_VERBOSE(ra, "compile_attach_shader: precompiled shader not found, dumping\n");
-            ps4_mpv_dump_shader(shader, "/data/", hashstr);
+            ps4_mpv_dump_shader(shader, ra_gl->ps4_dump_shaders, hashstr);
         } else {
             MP_VERBOSE(ra, "compile_attach_shader: precompiled shader found, skipping dump\n");
         }

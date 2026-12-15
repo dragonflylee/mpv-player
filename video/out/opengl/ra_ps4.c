@@ -4,10 +4,6 @@
 #include <string.h>
 #include "ra_ps4.h"
 
-// enable / disable precompiled shaders
-int ps4_mpv_use_precompiled_shaders = 0;
-int ps4_mpv_dump_shaders = 0;
-
 int ps4_shaders_list_size = 6;
 ps4_shader ps4_shaders_list[6] = {
     {ps4_vert_default_sha, ps4_vert_default, 1295},
@@ -56,7 +52,7 @@ void ps4_mpv_dump_shader(GLuint id, const char *path, const char *name) {
 
     // write binary to file
     if (size > 0) {
-        sprintf(dump_path, "%s/%s.c", path, name);
+        snprintf(dump_path, sizeof(dump_path), "%s/%s.c", path, name);
         sceKernelDebugOutText(0, "ps4_mpv_dump_shader: dumping shader to: ");
         sceKernelDebugOutText(0, dump_path);
 
