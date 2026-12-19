@@ -288,6 +288,8 @@ const struct autoprobe_info hwdec_autoprobe_info[] = {
     {"drm-copy",        HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"nvtegra",         HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"nvtegra-copy",    HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
+    {"viddec",          HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
+    {"viddec-copy",     HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"mediacodec-copy", HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {"videotoolbox-copy", HWDEC_FLAG_AUTO | HWDEC_FLAG_WHITELIST},
     {0}
