@@ -19,7 +19,11 @@
 
 #pragma once
 
+#if defined(__SWITCH2__)
+#include <drako3d.h>
+#else
 #include <deko3d.h>
+#endif
 
 #define RA_DK_NUM_CMDBUFS 3
 #define RA_DK_CMDBUF_SIZE MP_ALIGN_UP(0x10000, DK_MEMBLOCK_ALIGNMENT)

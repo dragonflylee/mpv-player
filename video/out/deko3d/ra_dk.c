@@ -19,11 +19,21 @@
 
 #include <libavutil/intreadwrite.h>
 #include <switch.h>
+#if defined(__SWITCH2__)
+#include <uam2rt.h>
+#else
 #include <libuam/libuam.h>
+#endif
 
 #include "common/msg.h"
 
 #include "ra_dk.h"
+
+enum glsl_shader {
+    GLSL_SHADER_VERTEX,
+    GLSL_SHADER_FRAGMENT,
+    GLSL_SHADER_COMPUTE,
+};
 
 // See deko3d format_traits.inc
 const struct dk_format formats[] = {
@@ -67,7 +77,11 @@ struct priv {
 _Static_assert(sizeof(((struct priv *)0)->allocated_descriptors) * __CHAR_BIT__ == RA_DK_MAX_DESCRIPTORS);
 
 static const char dk_shadercache_magic[] = "DKCH";
+#if defined(__SWITCH2__)
+static const int dk_shadercache_version = 2;
+#else
 static const int dk_shadercache_version = 1;
+#endif
 
 struct dk_shadercache_hdr {
     uint32_t magic;
@@ -194,6 +208,12 @@ mp_dk_ctx *ra_dk_get_ctx(struct ra *ra) {
 static int ra_init_dk(struct ra *ra, mp_dk_ctx *dk) {
     struct priv *priv = ra->priv = talloc_zero(ra, struct priv);
     priv->dk = dk;
+#if defined(__SWITCH2__)
+    if (!uam2rt_init()) {
+        MP_ERR(ra, "Failed to initialize libuam2rt\n");
+        return -1;
+    }
+#endif
 
     ra->fns = &ra_fns_dk;
     ra->glsl_version = 460;
@@ -321,6 +341,10 @@ static void dk_destroy(struct ra *ra) {
 
     if (priv->dk->queue)
         dkQueueDestroy(priv->dk->queue);
+
+#if defined(__SWITCH2__)
+    uam2rt_exit();
+#endif
 }
 
 struct ra *ra_create_dk(mp_dk_ctx *dk, struct mp_log *log) {
@@ -860,6 +884,61 @@ static bool load_shader_code(struct ra *ra, struct ra_renderpass *pass, bstr dat
     return true;
 }
 
+// Returns a malloc()ed DKSH buffer, to be free()d by the caller
+static bool dk_compile_shader(struct ra *ra, enum glsl_shader type,
+                              const char *glsl, void **out_data, size_t *out_size) {
+#if defined(__SWITCH2__)
+    static const Uam2rtStage stages[] = {
+        [GLSL_SHADER_VERTEX]   = Uam2rtStage_Vertex,
+        [GLSL_SHADER_FRAGMENT] = Uam2rtStage_Fragment,
+        [GLSL_SHADER_COMPUTE]  = Uam2rtStage_Compute,
+    };
+
+    size_t dksh_size = 0;
+    char *log = NULL;
+    void *dksh = uam2rt_compile_glsl(glsl, stages[type], &dksh_size, &log);
+    if (!dksh || !dksh_size) {
+        MP_ERR(ra, "Failed to compile GLSL to DKSH: %s\n", log ? log : "(no log)");
+        if (log)
+            free(log);
+        if (dksh)
+            free(dksh);
+        return false;
+    }
+    if (log)
+        free(log);
+
+    *out_data = dksh;
+    *out_size = dksh_size;
+    return true;
+#else
+    DkStage stage = (type == GLSL_SHADER_VERTEX)   ? DkStage_Vertex :
+                    (type == GLSL_SHADER_FRAGMENT) ? DkStage_Fragment :
+                                                     DkStage_Compute;
+    uam_compiler *compiler = uam_create_compiler(stage);
+    if (!compiler)
+        return false;
+
+    if (!uam_compile_dksh(compiler, glsl)) {
+        uam_free_compiler(compiler);
+        return false;
+    }
+
+    size_t size = uam_get_code_size(compiler);
+    void *data = malloc(size);
+    if (!data) {
+        uam_free_compiler(compiler);
+        return false;
+    }
+    uam_write_code(compiler, data);
+    uam_free_compiler(compiler);
+
+    *out_data = data;
+    *out_size = size;
+    return true;
+#endif
+}
+
 static struct ra_renderpass *dk_renderpass_create_raster(struct ra *ra, struct ra_renderpass *pass,
                                                          const struct ra_renderpass_params *params) {
     struct priv             *priv = ra->priv;
@@ -880,20 +959,17 @@ static struct ra_renderpass *dk_renderpass_create_raster(struct ra *ra, struct r
     if (!params->cached_program.len ||
             !load_shader_code(ra, pass, params->cached_program, &pass_priv->shaders[0], &pass_priv->shaders[1], NULL)) {
         bool error = false;
+        void *vsh_data = NULL, *fsh_data = NULL;
+        size_t vsh_size = 0, fsh_size = 0;
 
-        uam_compiler *vsh_compiler = uam_create_compiler(DkStage_Vertex),
-            *fsh_compiler = uam_create_compiler(DkStage_Fragment);
-        if (!vsh_compiler || !fsh_compiler) {
-            error = true; goto fail_2;
-        }
-
-        if (!uam_compile_dksh(vsh_compiler, params->vertex_shader) ||
-                !uam_compile_dksh(fsh_compiler, params->frag_shader)) {
+        if (!dk_compile_shader(ra, GLSL_SHADER_VERTEX, params->vertex_shader,
+                               &vsh_data, &vsh_size) ||
+            !dk_compile_shader(ra, GLSL_SHADER_FRAGMENT, params->frag_shader,
+                               &fsh_data, &fsh_size)) {
             MP_ERR(ra, "Failed to compile shaders\n");
             error = true; goto fail_2;
         }
 
-        size_t vsh_size = uam_get_code_size(vsh_compiler), fsh_size = uam_get_code_size(fsh_compiler);
         size_t vsh_off = 0, fsh_off = MP_ALIGN_UP(vsh_size, DK_SHADER_CODE_ALIGNMENT);
 
         dkMemBlockMakerDefaults(&memblock_maker, priv->dk->device,
@@ -904,8 +980,8 @@ static struct ra_renderpass *dk_renderpass_create_raster(struct ra *ra, struct r
             error = true; goto fail_2;
         }
 
-        uam_write_code(vsh_compiler, (uint8_t *)dkMemBlockGetCpuAddr(pass_priv->shader_memblock) + vsh_off);
-        uam_write_code(fsh_compiler, (uint8_t *)dkMemBlockGetCpuAddr(pass_priv->shader_memblock) + fsh_off);
+        memcpy((uint8_t *)dkMemBlockGetCpuAddr(pass_priv->shader_memblock) + vsh_off, vsh_data, vsh_size);
+        memcpy((uint8_t *)dkMemBlockGetCpuAddr(pass_priv->shader_memblock) + fsh_off, fsh_data, fsh_size);
 
         save_shader_code(ra, pass,
             (bstr){(uint8_t *)dkMemBlockGetCpuAddr(pass_priv->shader_memblock) + vsh_off, vsh_size},
@@ -919,10 +995,8 @@ static struct ra_renderpass *dk_renderpass_create_raster(struct ra *ra, struct r
         dkShaderInitialize(&pass_priv->shaders[1], &shader_maker);
 
 fail_2:
-        if (vsh_compiler)
-            uam_free_compiler(vsh_compiler);
-        if (fsh_compiler)
-            uam_free_compiler(fsh_compiler);
+        free(vsh_data);
+        free(fsh_data);
 
         if (error)
             goto fail_1;
@@ -996,18 +1070,15 @@ static struct ra_renderpass *dk_renderpass_create_compute(struct ra *ra, struct 
     if (!params->cached_program.len ||
             !load_shader_code(ra, pass, params->cached_program, NULL, NULL, &pass_priv->shaders[0])) {
         bool error = false;
+        void *sh_data = NULL;
+        size_t sh_size = 0;
 
-        uam_compiler *sh_compiler = uam_create_compiler(DkStage_Compute);
-        if (!sh_compiler) {
-            error = true; goto fail_2;
-        }
-
-        if (!uam_compile_dksh(sh_compiler, params->compute_shader)) {
+        if (!dk_compile_shader(ra, GLSL_SHADER_COMPUTE, params->compute_shader,
+                               &sh_data, &sh_size)) {
             MP_ERR(ra, "Failed to compile shader\n");
             error = true; goto fail_2;
         }
 
-        size_t sh_size = uam_get_code_size(sh_compiler);
         dkMemBlockMakerDefaults(&memblock_maker, priv->dk->device,
             MP_ALIGN_UP(sh_size + DK_SHADER_CODE_UNUSABLE_SIZE, DK_MEMBLOCK_ALIGNMENT));
         memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code;
@@ -1016,7 +1087,7 @@ static struct ra_renderpass *dk_renderpass_create_compute(struct ra *ra, struct 
             error = true; goto fail_2;
         }
 
-        uam_write_code(sh_compiler, dkMemBlockGetCpuAddr(pass_priv->shader_memblock));
+        memcpy(dkMemBlockGetCpuAddr(pass_priv->shader_memblock), sh_data, sh_size);
         save_shader_code(ra, pass, (bstr){0}, (bstr){0},
             (bstr){dkMemBlockGetCpuAddr(pass_priv->shader_memblock), sh_size});
 
@@ -1025,8 +1096,7 @@ static struct ra_renderpass *dk_renderpass_create_compute(struct ra *ra, struct 
         dkShaderInitialize(&pass_priv->shaders[0], &shader_maker);
 
 fail_2:
-        if (sh_compiler)
-            uam_free_compiler(sh_compiler);
+        free(sh_data);
 
         if (error)
             goto fail_1;

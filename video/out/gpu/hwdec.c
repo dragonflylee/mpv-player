@@ -84,7 +84,7 @@ const struct ra_hwdec_driver *const ra_hwdec_drivers[] = {
 #if HAVE_VULKAN_INTEROP
     &ra_hwdec_vulkan,
 #endif
-#if HAVE_DEKO3D
+#if HAVE_DEKO3D && !defined(__SWITCH2__)
     &ra_hwdec_nvtegra,
 #endif
 

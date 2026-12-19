@@ -297,6 +297,8 @@ win32 = host_machine.system() == 'cygwin' or host_machine.system() == 'windows'
 hos = host_machine.system() == 'horizon'
 posix = not (win32 or hos)
 
+switch2 = hos and cc.get_define('__SWITCH2__') != ''
+
 features += {'darwin': darwin}
 features += {'posix': posix}
 features += {'dos-paths': win32, 'win32': win32}
@@ -916,17 +918,26 @@ deko3d_opt = get_option('deko3d').require(
     get_option('gpl') and hos,
     error_message: 'the build is not GPL or this is not a horizon os!',
 )
-libuam = dependency('uam', required: deko3d_opt)
-deko3d_dep = cc.find_library('deko3d', required: deko3d_opt)
-deko3d = cc.has_header('deko3d.h', dependencies: deko3d_dep, required: deko3d_opt)
+if switch2
+    libuam = dependency('uam2rt', required: deko3d_opt)
+    deko3d_dep = cc.find_library('drako3d', required: deko3d_opt)
+    deko3d = cc.has_header('drako3d.h', dependencies: deko3d_dep, required: deko3d_opt)
+else
+    libuam = dependency('uam', required: deko3d_opt)
+    deko3d_dep = cc.find_library('deko3d', required: deko3d_opt)
+    deko3d = cc.has_header('deko3d.h', dependencies: deko3d_dep, required: deko3d_opt)
+endif
 features += {'deko3d': deko3d and libuam.found()}
 if features['deko3d']
     dependencies += libuam
+    dependencies += deko3d_dep
     sources += files(
         'video/out/deko3d/context.c',  
         'video/out/deko3d/ra_dk.c',     
-        'video/out/deko3d/libmpv_dk.c', 
-        'video/out/hwdec/hwdec_deko3d.c')
+        'video/out/deko3d/libmpv_dk.c')
+    if not switch2
+        sources += files('video/out/hwdec/hwdec_deko3d.c')
+    endif
 endif
 
 drm = dependency('libdrm', version: '>= 2.4.75', required: get_option('drm'))

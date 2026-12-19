@@ -876,10 +876,21 @@ video_output_features = [
         'name': '--deko3d',
         'desc': 'deko3d context support',
         'deps': 'hos && gpl',
-        'func': compose_checks(
-                    check_cc(header_name='deko3d.h', lib='deko3d'),
-                    check_pkg_config('uam'),
+        'func': any_check(
+                    compose_checks(
+                        check_pkg_config('uam'),
+                        check_cc(header_name='deko3d.h', lib='deko3d'),
+                    ),
+                    compose_checks(
+                        check_pkg_config('uam2rt'),
+                        check_cc(header_name='drako3d.h', lib='drako3d'),
+                    ),
                 ),
+    }, {
+        'name': 'switch2',
+        'desc': 'Nintendo Switch 2 (drako3d) target',
+        'deps': 'hos',
+        'func': check_cc(fragment='#ifndef __SWITCH2__\n#error not switch2\n#endif\nint main(void) { return 0; }\n'),
     }
 ]
 

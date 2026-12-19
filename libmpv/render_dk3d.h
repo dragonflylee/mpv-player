@@ -16,7 +16,11 @@
 #ifndef MPV_CLIENT_API_RENDER_GL_H_
 #define MPV_CLIENT_API_RENDER_GL_H_
 
+#if defined(__SWITCH2__)
+#include <drako3d.h>
+#else
 #include <deko3d.h>
+#endif
 
 #include "render.h"
 
