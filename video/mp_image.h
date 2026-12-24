@@ -32,7 +32,11 @@
 // libraries except libavcodec don't really know what alignment they want.
 // Things will randomly crash or get slower if the alignment is not satisfied.
 // Whatever. This value should be pretty safe with current CPU architectures.
+#if defined(__SWITCH2__)
+#define MP_IMAGE_BYTE_ALIGN 64
+#else
 #define MP_IMAGE_BYTE_ALIGN 256 // VIC alignement
+#endif
 
 #define MP_IMGFIELD_TOP_FIRST 0x02
 #define MP_IMGFIELD_REPEAT_FIRST 0x04
